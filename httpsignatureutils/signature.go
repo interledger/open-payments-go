@@ -12,8 +12,11 @@ import (
 	"time"
 )
 
+const ed25519HTTPAlg = "ed25519"
+
 var (
 	ErrMissingRequiredHeader = errors.New("missing required header")
+	ErrUnsupportedAlgorithm  = errors.New("unsupported signature algorithm")
 )
 
 type ContentHeaders struct {
@@ -31,6 +34,9 @@ type SignOptions struct {
 	Request    *http.Request
 	PrivateKey ed25519.PrivateKey
 	KeyID      string
+	// Algorithm is the RFC 9421 alg parameter. Empty means the algorithm
+	// for the current key type, Ed25519.
+	Algorithm string
 }
 
 func createContentDigest(body []byte) string {
@@ -85,7 +91,7 @@ func createSignatureBaseString(req *http.Request, components []string, created i
 	for i, comp := range components {
 		quotedComponents[i] = fmt.Sprintf("\"%s\"", comp)
 	}
-	sigParams := fmt.Sprintf("(%s);created=%d;keyid=\"%s\";alg=\"ed25519\"", strings.Join(quotedComponents, " "), created, keyID)
+	sigParams := fmt.Sprintf("(%s);created=%d;keyid=\"%s\";alg=\"%s\"", strings.Join(quotedComponents, " "), created, keyID, ed25519HTTPAlg)
 
 	parts = append(parts, fmt.Sprintf("\"@signature-params\": %s", sigParams))
 
@@ -103,6 +109,14 @@ func CreateSignatureHeaders(opts SignOptions) (*SignatureHeaders, error) {
 		components = append(components, "content-digest", "content-length", "content-type")
 	}
 
+	algorithm := opts.Algorithm
+	if algorithm == "" {
+		algorithm = ed25519HTTPAlg
+	}
+	if algorithm != ed25519HTTPAlg {
+		return nil, ErrUnsupportedAlgorithm
+	}
+
 	created := time.Now().Unix()
 
 	signatureBase, err := createSignatureBaseString(opts.Request, components, created, opts.KeyID)
@@ -118,7 +132,7 @@ func CreateSignatureHeaders(opts SignOptions) (*SignatureHeaders, error) {
 	for i, comp := range components {
 		quotedComponents[i] = fmt.Sprintf("\"%s\"", comp)
 	}
-	signatureInput := fmt.Sprintf("sig1=(%s);created=%d;keyid=\"%s\";alg=\"ed25519\"", strings.Join(quotedComponents, " "), created, opts.KeyID)
+	signatureInput := fmt.Sprintf("sig1=(%s);created=%d;keyid=\"%s\";alg=\"%s\"", strings.Join(quotedComponents, " "), created, opts.KeyID, algorithm)
 
 	return &SignatureHeaders{
 		Signature:      signature,
