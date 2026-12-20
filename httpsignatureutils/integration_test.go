@@ -89,7 +89,7 @@ func TestCreateAndValidateSignature(t *testing.T) {
 		}
 	})
 
-	t.Run("MultipleSignaturesRequireKeyID", func(t *testing.T) {
+	t.Run("MultipleSignaturesVerifyTheMatchingKey", func(t *testing.T) {
 		_, otherPrivate, err := ed25519.GenerateKey(nil)
 		if err != nil {
 			t.Fatalf("failed to generate second keypair: %v", err)
@@ -105,14 +105,19 @@ func TestCreateAndValidateSignature(t *testing.T) {
 		req.Header.Set("Signature-Input", sigHeaders.SignatureInput+", "+strings.Replace(otherHeaders.SignatureInput, "sig1=", "sig2=", 1))
 		req.Header.Set("Signature", "sig1=:"+sigHeaders.Signature+":, sig2=:"+otherHeaders.Signature+":")
 
-		if err = ValidateSignature(NewValidationOptions(req, req.Header, publicKey)); err == nil {
-			t.Fatal("expected validation to fail when multiple signatures are present and KeyID is empty")
+		if err = ValidateSignature(NewValidationOptions(req, req.Header, publicKey)); err != nil {
+			t.Fatalf("expected the signature from the supplied key to verify: %v", err)
 		}
 
 		opts := NewValidationOptions(req, req.Header, publicKey)
 		opts.KeyID = "test-key"
 		if err = ValidateSignature(opts); err != nil {
 			t.Fatalf("expected the matching signature to verify: %v", err)
+		}
+
+		opts.KeyID = "missing-key"
+		if err = ValidateSignature(opts); err == nil {
+			t.Fatal("expected validation to fail when no signature names the key id")
 		}
 	})
 }

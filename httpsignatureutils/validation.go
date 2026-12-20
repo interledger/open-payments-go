@@ -19,8 +19,9 @@ type ValidationOptions struct {
 	Headers   http.Header
 	PublicKey ed25519.PublicKey
 	// KeyID limits verification to signatures that name this key.
-	// Signatures for other keys are ignored. KeyID is required when the
-	// request carries more than one signature.
+	// Signatures for other keys are ignored. When KeyID is empty and the
+	// request carries more than one signature, a signature that does not
+	// verify with this public key is ignored.
 	KeyID string
 }
 
@@ -53,46 +54,61 @@ func ValidateSignature(opts *ValidationOptions) error {
 		return ErrInvalidSignature
 	}
 
-	if opts.KeyID == "" && len(members) > 1 {
-		return ErrInvalidSignature
-	}
+	// A single signature, or a caller that named the key, must verify.
+	// With several signatures and no key id, keep the signature this key made.
+	mustVerify := opts.KeyID != "" || len(members) == 1
 
 	checked := 0
 	for _, member := range members {
 		if opts.KeyID != "" && member.params["keyid"] != opts.KeyID {
 			continue
 		}
-		if len(member.components) == 0 || member.params["created"] == "0" {
-			return ErrInvalidSignature
-		}
-		if alg := member.params["alg"]; alg != "" && alg != "ed25519" {
-			return ErrInvalidSignature
-		}
-
-		encoded := rawSignature
-		if signatures != nil {
-			encoded = signatures[member.label]
-		}
-		if encoded == "" {
-			return ErrInvalidSignature
-		}
-
-		baseString, err := createSignatureBase(opts.Request, member.components, member.serializedParams)
-		if err != nil {
-			return ErrInvalidSignature
-		}
-
-		sigBytes, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil || len(sigBytes) != ed25519.SignatureSize {
-			return ErrInvalidSignature
-		}
-		if !ed25519.Verify(opts.PublicKey, []byte(baseString), sigBytes) {
-			return ErrInvalidSignature
+		if err := verifyMember(opts, member, signatures, rawSignature); err != nil {
+			if mustVerify {
+				return err
+			}
+			continue
 		}
 		checked++
 	}
 
 	if checked == 0 {
+		return ErrInvalidSignature
+	}
+	return nil
+}
+
+func verifyMember(
+	opts *ValidationOptions,
+	member signatureInputMember,
+	signatures map[string]string,
+	rawSignature string,
+) error {
+	if len(member.components) == 0 || member.params["created"] == "0" {
+		return ErrInvalidSignature
+	}
+	if alg := member.params["alg"]; alg != "" && alg != "ed25519" {
+		return ErrInvalidSignature
+	}
+
+	encoded := rawSignature
+	if signatures != nil {
+		encoded = signatures[member.label]
+	}
+	if encoded == "" {
+		return ErrInvalidSignature
+	}
+
+	baseString, err := createSignatureBase(opts.Request, member.components, member.serializedParams)
+	if err != nil {
+		return ErrInvalidSignature
+	}
+
+	sigBytes, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		return ErrInvalidSignature
+	}
+	if !ed25519.Verify(opts.PublicKey, []byte(baseString), sigBytes) {
 		return ErrInvalidSignature
 	}
 	return nil
