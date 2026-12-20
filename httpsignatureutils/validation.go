@@ -18,8 +18,9 @@ type ValidationOptions struct {
 	Request   *http.Request
 	Headers   http.Header
 	PublicKey ed25519.PublicKey
-	// KeyID, when set, limits verification to signatures that name this key.
-	// Signatures for other keys are ignored.
+	// KeyID limits verification to signatures that name this key.
+	// Signatures for other keys are ignored. KeyID is required when the
+	// request carries more than one signature.
 	KeyID string
 }
 
@@ -49,6 +50,10 @@ func ValidateSignature(opts *ValidationOptions) error {
 
 	signatures, rawSignature := signatureValues(sig, members)
 	if signatures == nil && rawSignature == "" {
+		return ErrInvalidSignature
+	}
+
+	if opts.KeyID == "" && len(members) > 1 {
 		return ErrInvalidSignature
 	}
 

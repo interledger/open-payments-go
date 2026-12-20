@@ -3,6 +3,7 @@ package httpsignatureutils
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"net/http"
 	"strings"
 	"testing"
@@ -69,13 +70,49 @@ func TestCreateAndValidateSignature(t *testing.T) {
 	})
 
 	t.Run("AlgorithmMismatch", func(t *testing.T) {
-		req.Header.Set("Signature", "sig1=:"+sigHeaders.Signature+":")
-		req.Header.Set("Signature-Input", strings.Replace(sigHeaders.SignatureInput, `alg="ed25519"`, `alg="rsa-pss-sha512"`, 1))
+		mismatchedInput := strings.Replace(sigHeaders.SignatureInput, `alg="ed25519"`, `alg="rsa-pss-sha512"`, 1)
+		members, err := parseSignatureInput(mismatchedInput)
+		if err != nil {
+			t.Fatalf("failed to parse mismatched signature input: %v", err)
+		}
+		baseString, err := createSignatureBase(req, members[0].components, members[0].serializedParams)
+		if err != nil {
+			t.Fatalf("failed to build signature base: %v", err)
+		}
+		req.Header.Set("Signature-Input", mismatchedInput)
+		req.Header.Set("Signature", "sig1=:"+base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, []byte(baseString)))+":")
 		err = ValidateSignature(
 			NewValidationOptions(req, req.Header, publicKey),
 		)
 		if err == nil {
 			t.Fatal("expected validation to fail when alg does not match the key")
+		}
+	})
+
+	t.Run("MultipleSignaturesRequireKeyID", func(t *testing.T) {
+		_, otherPrivate, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatalf("failed to generate second keypair: %v", err)
+		}
+		otherHeaders, err := CreateSignatureHeaders(SignOptions{
+			Request:    req,
+			PrivateKey: otherPrivate,
+			KeyID:      "other-key",
+		})
+		if err != nil {
+			t.Fatalf("failed to sign with second key: %v", err)
+		}
+		req.Header.Set("Signature-Input", sigHeaders.SignatureInput+", "+strings.Replace(otherHeaders.SignatureInput, "sig1=", "sig2=", 1))
+		req.Header.Set("Signature", "sig1=:"+sigHeaders.Signature+":, sig2=:"+otherHeaders.Signature+":")
+
+		if err = ValidateSignature(NewValidationOptions(req, req.Header, publicKey)); err == nil {
+			t.Fatal("expected validation to fail when multiple signatures are present and KeyID is empty")
+		}
+
+		opts := NewValidationOptions(req, req.Header, publicKey)
+		opts.KeyID = "test-key"
+		if err = ValidateSignature(opts); err != nil {
+			t.Fatalf("expected the matching signature to verify: %v", err)
 		}
 	})
 }
