@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	was "github.com/interledger/open-payments-go/generated/walletaddressserver"
@@ -63,8 +64,12 @@ func (wa *WalletAddressService) GetKeys(ctx context.Context, params WalletAddres
 		return was.JsonWebKeySet{}, newClientErrorFromResponse(req, resp)
 	}
 
-	var keyResponse was.JsonWebKeySet
-	err = json.NewDecoder(resp.Body).Decode(&keyResponse)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return was.JsonWebKeySet{}, fmt.Errorf("failed to read response body: %w", err)
+	}
+
+	keyResponse, err := decodeWalletKeys(body)
 	if err != nil {
 		return was.JsonWebKeySet{}, fmt.Errorf("failed to decode response body: %w", err)
 	}
@@ -72,3 +77,42 @@ func (wa *WalletAddressService) GetKeys(ctx context.Context, params WalletAddres
 	return keyResponse, nil
 }
 
+// decodeWalletKeys keeps keys this client can use and skips other key types.
+// A malformed Ed25519 key is still returned so callers can reject it.
+func decodeWalletKeys(body []byte) (was.JsonWebKeySet, error) {
+	var document struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := json.Unmarshal(body, &document); err != nil {
+		return was.JsonWebKeySet{}, err
+	}
+
+	keys := make([]was.JsonWebKey, 0, len(document.Keys))
+	for _, raw := range document.Keys {
+		if !supportedWalletKey(raw) {
+			continue
+		}
+		var key was.JsonWebKey
+		if err := json.Unmarshal(raw, &key); err != nil {
+			return was.JsonWebKeySet{}, err
+		}
+		keys = append(keys, key)
+	}
+
+	return was.JsonWebKeySet{Keys: &keys}, nil
+}
+
+func supportedWalletKey(raw json.RawMessage) bool {
+	var key map[string]any
+	if err := json.Unmarshal(raw, &key); err != nil {
+		return true
+	}
+	expected := map[string]string{"alg": "EdDSA", "kty": "OKP", "crv": "Ed25519"}
+	for field, want := range expected {
+		value, ok := key[field].(string)
+		if ok && value != want {
+			return false
+		}
+	}
+	return true
+}
