@@ -41,3 +41,40 @@ func TestWalletAddressKeysGet(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, jwks, res)
 }
+
+func TestWalletAddressKeysSkipUnsupportedTypes(t *testing.T) {
+	reqPath := "/.well-known/pay"
+	supported := testutils.NewMockJWKBuilder().Build()
+	body := map[string]any{
+		"keys": []any{
+			supported,
+			map[string]any{
+				"kid": "rsa-key",
+				"alg": "RS256",
+				"kty": "RSA",
+				"n":   "abc",
+				"e":   "AQAB",
+			},
+			map[string]any{
+				"kid": "broken",
+				"alg": "EdDSA",
+				"kty": "OKP",
+				"crv": "Ed25519",
+			},
+		},
+	}
+
+	mockServer := testutils.Mock(http.MethodGet, reqPath+"/jwks.json", http.StatusOK, body)
+	defer mockServer.Close()
+	client := openpayments.NewClient(openpayments.WithHTTPClientUnauthed(mockServer.Client()))
+
+	res, err := client.WalletAddress.GetKeys(context.Background(), openpayments.WalletAddressGetKeysParams{
+		URL: mockServer.URL + reqPath,
+	})
+
+	assert.NoError(t, err)
+	assert.NotNil(t, res.Keys)
+	assert.Len(t, *res.Keys, 2)
+	assert.Equal(t, supported.Kid, (*res.Keys)[0].Kid)
+	assert.Equal(t, "broken", (*res.Keys)[1].Kid)
+}
